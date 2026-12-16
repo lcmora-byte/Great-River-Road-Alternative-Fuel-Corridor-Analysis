@@ -20,3 +20,6 @@ Steps
 2. Open Great_River_Road_Analysis.aprx in ArcGIS Pro (or launch Jupyter Notebook from the ArcGIS Pro Python environment).
 3. Open Great_River_Road_Analysis.ipynb and run all cells sequentially.
 4. Inspect the newly created maps inside the ArcGIS Pro Catalog pane, as well as the exported .csv and .png summaries in the outputs/ folder.
+
+Data is too large to be stored here. Please copy and paste the link in your browser to view it in CyBox
+https://iastate.box.com/s/40zmgcjweshakpc0lbh87hldcy0mmmt9
