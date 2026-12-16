@@ -1,0 +1,168 @@
+#Cell 1#
+#Initial Set Up#
+
+import arcpy
+import os
+import arcpy.mp
+import shutil
+import datetime
+import time
+
+arcpy.env.overwriteOutput = True
+start_time= time.time()
+
+aprx = arcpy.mp.ArcGISProject("CURRENT")
+project_dir = os.path.dirname(aprx.filePath)
+gdb_path = aprx.defaultGeodatabase
+arcpy.env.workspace = gdb_path
+
+raw_data= os.path.join(project_dir, "Data")
+data_folder = os.path.join(project_dir, "Working_Data")
+shutil.copytree(raw_data, data_folder, dirs_exist_ok=True)
+
+road= os.path.join(raw_data, "GRR.shp")
+stations = os.path.join(data_folder, "alt_fuel_stations.csv")
+states_folder = os.path.join(data_folder, "state boundaries and GRR")
+state_layers = []
+
+for dirpath, dirnames, filenames in arcpy.os.walk(states_folder):
+    for filename in filenames:
+        if (filename.lower().endswith(".shp") or filename.lower().endswith(".lyrx")) and "grr" not in filename.lower():
+            state_layers.append(os.path.join(dirpath, filename))
+
+print(f"Found {len(state_layers)} state boundary layer files.")
+
+class FuelResult:
+    def __init__(self, fuel_name, distance, count):
+        self.fuel_name = fuel_name
+        self.distance = distance
+        self.count = count
+
+def make_clean_name(prefix, text):
+    clean=f"{prefix}_{text.replace(' ', '_')}"
+    return clean
+
+def get_map_title(fuel_code):
+    if fuel_code == "ELEC":
+        return "Great River Road - Electric (Level 3)"
+    elif fuel_code == "E85":
+        return "Great River Road - Ethanol (85)"
+    else:
+        return f"Great River Road - {fuel_code.upper()}"
+
+#Cell 2#
+#Convert CSV to Points#
+
+fuel_stations=os.path.join(gdb_path, "Fuel_Stations_Points")
+
+xy_result = arcpy.management.XYTableToPoint(in_table=stations, out_feature_class=fuel_stations, x_field='Longitude', y_field='Latitude', coordinate_system=arcpy.SpatialReference(4326))
+
+print("Converted CSV into points! Slay!\n")
+
+#Cell 3#
+#Buffer Creation#
+
+buffer_distances=["1 Mile", "5 Miles", "10 Miles"]
+
+fuel_types=["E85", "ELEC", "CNG", "LPG", "BD"]
+
+all_results = []
+
+try:
+    for distance in buffer_distances:
+        clean_name= make_clean_name("Buffer", distance)
+        output_buffer=os.path.join(gdb_path, clean_name)
+
+        buf_res = arcpy.analysis.Buffer(in_features=road, out_feature_class=output_buffer, buffer_distance_or_field=distance,dissolve_option='ALL')
+
+        print(f"created{distance} buffer...")
+
+        for fuel in fuel_types:
+
+            if fuel == "ELEC":
+                sql_query=f"Fuel_Type_Code LIKE'ELEC%' AND EV_DC_Fast_Count IS NOT NULL AND EV_DC_Fast_Count <> '' AND EV_DC_Fast_Count <> '0'"
+                display_label = "Electric (Level 3 / DC Fast)"
+            elif fuel == "E85":
+                sql_query = "Fuel_Type_Code LIKE '%E85%'"
+                display_label = "Ethanol (E85)"
+            else:
+                sql_query=f"Fuel_Type_Code LIKE '%{fuel}%'"
+                display_label=fuel
+
+            if arcpy.Exists("temp_fuel_layer"):
+                arcpy.management.Delete("temp_fuel_layer")
+            lyr_res = arcpy.management.MakeFeatureLayer(fuel_stations, "temp_fuel_layer", sql_query)
+            sel_res = arcpy.management.SelectLayerByLocation(in_layer= "temp_fuel_layer", overlap_type="INTERSECT", select_features= output_buffer)
+
+            result=arcpy.GetCount_management("temp_fuel_layer")
+            station_count = int(result[0])
+
+            item = FuelResult(display_label, distance, station_count)
+            all_results.append(item)
+
+            layer_name = make_clean_name(f"Stations_{fuel}", distance)
+            output_layer_path = os.path.join(gdb_path, layer_name)
+            copy_res = arcpy.CopyFeatures_management("temp_fuel_layer", output_layer_path)
+            del_res= arcpy.Delete_management("temp_fuel_layer")
+        
+        print(f"Found {station_count} stations with {display_label} within {distance}.")
+
+    print("-" *55)
+
+except Exception as e:
+    print("Something went wrong with the analysis :(", e)
+
+finally:
+    print ("Finished running the buffer check.")
+
+report_file = os.path.join(project_dir, "GRR_Summary.txt")
+today = datetime.date.today()
+
+f = open(report_file, "w")
+f.write(f"Great River Road Fuel Summary ({today})\n")
+f.write("-" * 45 + "\n")
+
+for r in all_results:
+    f.write(f"{r.fuel_name} within {r.distance}: {r.count} station\n")
+
+f.close()
+
+print ("Fuel type analysis on Great River Road Complete! Congrats Celaysa!")
+
+#Cell 4#
+#Verify Point and Buffer Count#
+print("Points count:", arcpy.management.GetCount(fuel_stations)[0])
+print("Buffer count:", arcpy.management.GetCount(os.path.join(gdb_path, "Buffer_1_Mile"))[0])
+
+#Cell 5#
+#Verify Field Name#
+for field in arcpy.ListFields(fuel_stations):
+    print(field.name)
+
+#Cell 6#
+#Map Automation#
+aprx=arcpy.mp.ArcGISProject("CURRENT")
+
+for fuel in fuel_types:
+    map_title= get_map_title(fuel)
+
+    new_map = aprx.createMap(map_title, "MAP")
+    
+    for lyr in state_layers:
+        new_map.addDataFromPath(lyr)
+    new_map.addDataFromPath(road) 
+
+    for distance in buffer_distances:
+        clean_dist=distance.replace(" ","_")
+        buffer_path=os.path.join(gdb_path, f"Buffer_{clean_dist}")
+        stations_path=os.path.join(gdb_path, f"Stations_{fuel}_{clean_dist}")
+
+        new_map.addDataFromPath(buffer_path)
+        new_map.addDataFromPath(stations_path)
+
+    print(f"Created map: {map_title}")
+
+total_seconds = round(time.time() - start_time, 1)
+
+print(f"\nAll fuel maps created in {total_seconds} seconds!")
+
